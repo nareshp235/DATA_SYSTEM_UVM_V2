@@ -1,0 +1,209 @@
+V2 testbench is a UVM environment for the two-block V2 RTL: Data Controller (DC) plus Data Processor (DP) sharing one APB interface and one SRAM.
+
+  Compile Structure
+  The TB filelist is /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/data_sys_tb.vc:1:
+
+  +incdir+common
+  +incdir+tb
+  +incdir+tb/sequences
+  +incdir+tb/tests
+
+  tb/apb_if.sv
+  tb/data_sys_tb_pkg.sv
+  tb/data_sys_tb_top.sv
+
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/data_sys_tb_pkg.sv:1 includes the APB agent, IRQ monitor, scoreboard, env, sequences, and
+  five tests.
+
+  Top-Level TB
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/data_sys_tb_top.sv:1 creates:
+
+  data_sys_tb_top
+    |
+    +-- apb_if apb_vif(pclk)
+    |
+    +-- data_sys_top dut
+
+  It also:
+
+  - generates pclk with #5
+  - asserts reset for 5 clocks
+  - publishes apb_vif through uvm_config_db
+  - calls run_test()
+  - optionally dumps FSDB when +WAVES is passed
+
+  The DUT has one APB interface and two IRQs:
+
+  dc_irq
+  dp_irq
+
+  Interface
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/apb_if.sv:1 bundles:
+
+  - APB signals: psel, penable, pwrite, paddr, pwdata, prdata, pready, pslverr
+  - reset: preset_n
+  - interrupt signals: dc_irq, dp_irq
+
+  It provides:
+
+  - drv_cb for the driver
+  - mon_cb for monitors
+
+  UVM Environment
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/data_sys_env.sv:1 builds:
+
+  data_sys_env
+    |
+    +-- apb_agent    apb_agt
+    |     +-- apb_sequencer sqr
+    |     +-- apb_driver    drv
+    |     +-- apb_monitor   mon
+    |
+    +-- irq_monitor  irq_mon
+    +-- data_sys_scb sys_scb
+
+  Connections:
+
+  apb_agt.mon.ap       -> sys_scb.apb_imp
+  irq_mon.dc_irq_ap    -> sys_scb.dc_irq_imp
+  irq_mon.dp_irq_ap    -> sys_scb.dp_irq_imp
+
+  There is a /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/data_sys_cov.sv:1, but it is not included in data_sys_tb_pkg.sv and not
+  instantiated in data_sys_env.sv, so normal V2 runs do not use that coverage class.
+
+  APB Agent
+  The transaction is /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/apb_txn.sv:1:
+
+  write
+  addr
+  data
+  rdata
+  slverr
+
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/apb_driver.sv:1 waits for reset release, then drives APB transfers:
+
+  SETUP:  PSEL=1, PENABLE=0
+  ACCESS: PSEL=1, PENABLE=1
+  wait PREADY
+  capture PSLVERR / PRDATA
+  return idle
+
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/apb_monitor.sv:1 samples completed APB transfers when:
+
+  psel && penable && pready
+
+  Then it broadcasts the reconstructed transaction to the scoreboard.
+
+  IRQ Monitor
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/irq_monitor.sv:1 detects rising edges separately:
+
+  dc_irq rising edge -> dc_irq_ap.write(1)
+  dp_irq rising edge -> dp_irq_ap.write(1)
+
+  It also resets its previous IRQ state while preset_n is low.
+
+  Scoreboard
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/data_sys_scb.sv:1 is the main checker.
+
+  It tracks DC configuration:
+
+  dc_src_addr
+  dc_dst_addr
+  dc_length
+  dc_active
+  dc_irq_pending
+  dc_expected_error
+
+  It tracks DP configuration:
+
+  dp_src_addr
+  dp_length
+  dp_active
+  dp_irq_pending
+  dp_expected_error
+  expected_dp_result
+
+  For DC:
+
+  - watches APB writes to DC registers
+  - on DC_CTRL.START, snapshots SRAM using uvm_hdl_read
+  - builds expected copied memory
+  - on dc_irq, compares destination SRAM against expected data
+
+  Backdoor SRAM path:
+
+  data_sys_tb_top.dut.u_sram_model.mem[index]
+
+  For DP:
+
+  - watches APB writes to DP registers
+  - on DP_CTRL.START, builds expected accumulation result
+  - on dp_irq, records completion
+  - when software reads DP_RESULT_REG_ADDR, compares APB read data with expected_dp_result
+
+  So DP result checking happens at APB read time, not directly on IRQ.
+
+  Sequences
+  Reusable APB sequences:
+
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/sequences/apb_write_seq.sv:1: one APB write
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/sequences/apb_read_seq.sv:1: one APB read
+
+  Higher-level programming sequences:
+
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/sequences/dc_prog_seq.sv:1: writes DC_SRC, DC_DST, DC_LENGTH, then DC_CTRL.START
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/sequences/dp_prog_seq.sv:1: writes DP_SRC, DP_LENGTH, then DP_CTRL.START
+
+  Tests
+  Base class: /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/tests/data_sys_base_test.sv:1
+
+  It creates the environment, gets the virtual APB interface, and provides:
+
+  wait_for_reset_release()
+
+  Included tests:
+
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/tests/apb_write_test.sv:1: writes DC and DP config registers; does not start hardware.
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/tests/apb_readback_test.sv:1: writes and reads back DC/DP config registers.
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/tests/dc_basic_transfer_test.sv:1: initializes SRAM, runs DC copy, waits dc_irq, scoreboard
+    checks destination.
+
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/tests/dp_basic_accumulate_test.sv:1: initializes SRAM with 1,2,3,4, runs DP, reads
+    DP_RESULT, expects 10.
+
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/tb/tests/dc_dp_basic_chain_test.sv:1: DC copies data from 10..13 to 20..23; DP then
+    accumulates 20..23; expected result is 10.
+
+  Typical Flow
+  For a DC test:
+
+  1. wait reset release
+  2. backdoor preload SRAM
+  3. start dc_prog_seq
+  4. wait dc_irq
+  5. scoreboard checks copied SRAM
+  6. write DC_IRQ_CLEAR
+  7. wait dc_irq drops
+
+  For a DP test:
+
+  1. wait reset release
+  2. backdoor preload SRAM
+  3. start dp_prog_seq
+  4. wait dp_irq
+  5. read DP_RESULT
+  6. test and scoreboard check result
+  7. write DP_IRQ_CLEAR
+  8. wait dp_irq drops
+
+  For chained DC -> DP:
+
+  1. preload source SRAM
+  2. DC copies source to destination
+  3. clear DC IRQ
+  4. DP accumulates copied destination data
+  5. read/check DP_RESULT
+  6. clear DP IRQ
+
+  So compared with V1 TB, V2 keeps the same UVM APB infrastructure but expands the checking model and IRQ monitoring for two hardware blocks: DC for memory copy, DP for
+  accumulation.
