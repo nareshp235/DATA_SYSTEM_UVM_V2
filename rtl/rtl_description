@@ -1,0 +1,240 @@
+V2 RTL is the next step after V1. V1 had one DPU copy engine. V2 splits the design into two engines sharing one SRAM:
+
+  APB
+   |
+   v
+  apb_slave_reg
+   |              |
+   v              v
+  Data Controller Data Processor
+   copy engine    accumulator
+   |              |
+   +------ shared SRAM ------+
+
+  RTL Filelist
+  The RTL filelist is /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/data_sys.vc:1:
+
+  +incdir+common
+
+  rtl/apb_slave_reg.sv
+  rtl/data_controller.sv
+  rtl/data_processor.sv
+  rtl/sram_model.sv
+  rtl/data_sys_top.sv
+
+  Main modules:
+
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/data_sys_top.sv:1: top-level integration
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/apb_slave_reg.sv:1: APB register block for DC and DP
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/data_controller.sv:1: SRAM copy engine
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/data_processor.sv:1: SRAM accumulation engine
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/sram_model.sv:1: shared SRAM
+
+  Common Defines
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/common/common_defines.svh:1 defines:
+
+  ADDR_WIDTH = 8
+  DATA_WIDTH = 32
+  SRAM_DEPTH = 256
+
+  So SRAM is 256 x 32-bit.
+
+  Register map:
+
+  DC block:
+  0x0000 DC_SRC
+  0x0004 DC_DST
+  0x0008 DC_LENGTH
+  0x000C DC_CTRL
+  0x0010 DC_STATUS
+  0x0014 DC_IRQ_STATUS
+  0x0018 DC_IRQ_CLEAR
+
+  DP block:
+  0x0020 DP_SRC
+  0x0024 DP_LENGTH
+  0x0028 DP_CTRL
+  0x002C DP_STATUS
+  0x0030 DP_RESULT
+  0x0034 DP_IRQ_STATUS
+  0x0038 DP_IRQ_CLEAR
+
+  This is important: in V2, 0x0024 is DP_LENGTH, and 0x0030 is DP_RESULT.
+
+  Top-Level
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/data_sys_top.sv:1 instantiates:
+
+  u_apb_slave_reg
+  u_data_controller
+  u_data_processor
+  u_sram_model
+
+  External interface:
+
+  - one APB slave interface
+  - two IRQ outputs: dc_irq, dp_irq
+
+  The shared SRAM has one read port and one write port. Since both DC and DP can request SRAM access, data_sys_top arbitrates.
+
+  Priority:
+
+  1. Data Controller, when dc_busy == 1
+  2. Data Processor, when dp_busy == 1 and DC is idle
+
+  DC can read and write SRAM. DP only reads SRAM.
+
+  APB Register Block
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/apb_slave_reg.sv:1 is the software-visible register interface.
+
+  It stores configuration registers:
+
+  dc_src_addr
+  dc_dst_addr
+  dc_length
+  dp_src_addr
+  dp_length
+
+  It generates one-cycle command pulses:
+
+  dc_start
+  dc_irq_clear
+  dp_start
+  dp_irq_clear
+
+  It exposes hardware status:
+
+  dc_busy/done/error
+  dp_busy/done/error
+  dc_irq_status
+  dp_irq_status
+  dp_result
+
+  APB behavior:
+
+  - pready = 1
+  - pslverr = 0
+  - no wait states
+  - writes happen on psel && penable && pwrite
+  - reads are combinational from register/status decode
+
+  Data Controller
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/data_controller.sv:1 is essentially the V1 DPU copy engine renamed as DC.
+
+  Function:
+
+  copy SRAM[src_addr ... src_addr+length-1]
+  to   SRAM[dst_addr ... dst_addr+length-1]
+
+  FSM states from /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/common/common_types.svh:1:
+
+  DC_IDLE_STATE
+  DC_READ_STATE
+  DC_WRITE_STATE
+  DC_DONE_STATE
+  DC_ERROR_STATE
+
+  Normal flow:
+
+  IDLE -> READ -> WRITE -> READ -> WRITE ... -> DONE
+
+  Invalid flow:
+
+  IDLE -> ERROR
+
+  Invalid if:
+
+  length == 0
+  src_addr + length > 256
+  dst_addr + length > 256
+
+  On completion:
+
+  done = 1
+  irq  = 1
+
+  It remains in DONE until dc_irq_clear.
+
+  Data Processor
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/data_processor.sv:1 is new in V2.
+
+  Function:
+
+  Read LENGTH words from SRAM starting at DP_SRC
+  Accumulate them
+  Expose sum in DP_RESULT
+  Raise dp_irq
+
+  FSM:
+
+  DP_IDLE_STATE
+  DP_READ_STATE
+  DP_ACCUM_STATE
+  DP_DONE_STATE
+  DP_ERROR_STATE
+
+  Normal flow:
+
+  IDLE -> READ -> ACCUM -> READ -> ACCUM ... -> DONE
+
+  Invalid if:
+
+  length == 0
+  src_addr + length > 256
+
+  On each DP_ACCUM_STATE:
+
+  accumulator <= accumulator + sram_rdata;
+
+  On the final word:
+
+  result <= accumulator + sram_rdata;
+
+  Then:
+
+  done = 1
+  irq  = 1
+
+  It remains in DONE until dp_irq_clear.
+
+  SRAM
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DATA_SYSTEM_UVM_V2/rtl/sram_model.sv:1 is the same simple simulation SRAM style as V1:
+
+  logic [31:0] mem [0:255];
+
+  Behavior:
+
+  - synchronous write
+  - combinational read
+  - reset does not clear memory
+
+  Tests usually initialize this memory using backdoor uvm_hdl_deposit.
+
+  Typical Use
+  A chained V2 use case looks like:
+
+  1. Preload SRAM source data
+  2. Program DC SRC/DST/LENGTH
+  3. Start DC
+  4. DC copies data inside SRAM
+  5. Wait dc_irq
+  6. Clear dc_irq
+  7. Program DP SRC/LENGTH
+  8. Start DP
+  9. DP sums SRAM data
+  10. Wait dp_irq
+  11. Read DP_RESULT
+  12. Clear dp_irq
+
+  Key Difference From V1
+  V1:
+
+  One engine:
+  DPU copies SRAM region A to SRAM region B
+
+  V2:
+
+  Two engines:
+  DC copies SRAM region A to SRAM region B
+  DP accumulates SRAM region and exposes DP_RESULT
+
+  So V2 is still one shared SRAM system, but it adds a second hardware block and a larger APB register map.
